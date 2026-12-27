@@ -1,6 +1,20 @@
+<div align="center">
+
 # V2RayA Desktop
 
-A calm, native Linux desktop client for an existing v2rayA service. It is a focused front end for the v2rayA backend that is already running on your machine — not a VPN implementation, not a repackaged v2rayA, and not an Electron app. It covers the real connection state, real per-node latency tests, and v2rayA's own operating, core, routing, and port settings.
+**A calm, native Linux desktop client for your existing v2rayA service.**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](#requirements)
+[![PyQt6 6.6+](https://img.shields.io/badge/PyQt6-6.6%2B-41CD52?logo=qt&logoColor=white)](#requirements)
+[![Platform: Linux Mint / XFCE](https://img.shields.io/badge/Platform-Linux%20Mint%20%7C%20XFCE-87CF3E?logo=linuxmint&logoColor=white)](#requirements)
+[![Tests: 697 headless + 26 live](https://img.shields.io/badge/Tests-697%20headless%20%2B%2026%20live-2ea44f)](#testing)
+
+</div>
+
+> **Not a VPN. Not a repackaged v2rayA. Not Electron.**
+>
+> A focused front end for the v2rayA service already running on your machine — real connection state, real per-node latency tests, and v2rayA's own operating, core, routing, and port settings, all through its authenticated HTTP API.
 
 Built with Python and PyQt6 for **Linux Mint 22.3 / XFCE 4.18** (X11). It is XDG-compliant, installs entirely in your home directory, and defaults to a dark theme with a fully designed light theme and a System option.
 
@@ -12,7 +26,25 @@ Built with Python and PyQt6 for **Linux Mint 22.3 / XFCE 4.18** (X11). It is XDG
 | --- | --- |
 | ![Light dashboard](docs/screenshots/dashboard-light.png) | ![Offline state](docs/screenshots/offline.png) |
 
-More screenshots: [Servers with latency results](docs/screenshots/servers-dark.png) · [Operating Mode](docs/screenshots/settings-operating.png) · [Routing](docs/screenshots/settings-routing.png) · [Advanced](docs/screenshots/settings-advanced.png) · [Traffic](docs/screenshots/traffic-dark.png) · [Settings](docs/screenshots/settings-dark.png) · [About](docs/screenshots/about-dark.png) · [Login](docs/screenshots/login.png). All screenshots use the mock backend and a non-production demo account.
+> [!TIP]
+> **Quick start:** `python3 src/main.py` from this checkout, or `./scripts/install-desktop.sh` for menu, desktop, icon, and tray integration. See [Run from source](#run-from-source) and [Install desktop integration](#install-desktop-integration).
+
+## Highlights
+
+| | |
+| --- | --- |
+| **Real, never simulated** — connection state, system traffic, per-node Ping/HTTP latencies, ports, and settings all come from the live v2rayA backend. | **Calm window lifecycle** — one persistent main window; latency results update in place; tests never open dialogs, popups, or extra windows. |
+| **Nine settings categories** — Operating Mode, Core, Sniffing, Multiplexing, Subscriptions, Routing, Ports & Network, Advanced, plus General. | **Safe by construction** — fresh backend reads, merge-only full-object writes, validation, conflict checks, restart confirmations, and preserved drafts. |
+| **Native XFCE integration** — menu search, desktop shortcut, nine icon sizes, StatusNotifier tray, and user-owned autostart. | **Privacy-first** — token only in the system keyring; no cloud, analytics, telemetry, or update pings; opt-in diagnostics redact secrets. |
+
+## Contents
+
+| | |
+| --- | --- |
+| [Highlights](#highlights) · [What it does](#what-it-does) | [Screenshots](#screenshots) · [Requirements](#requirements) |
+| [Run from source](#run-from-source) · [Install desktop integration](#install-desktop-integration) | [Using the app](#using-the-app) · [Backend & API](#what-the-backend-actually-exposes) |
+| [Uninstall desktop integration](#uninstall-desktop-integration) · [Privacy & security](#data-privacy-and-security) | [Desktop integration details](#desktop-integration) · [Testing](#testing) |
+| [Limitations](#important-limitations) · [Troubleshooting](#troubleshooting) | [License](#license) · [Credits & provenance](#credits-and-provenance) |
 
 ---
 
@@ -37,6 +69,24 @@ More screenshots: [Servers with latency results](docs/screenshots/servers-dark.p
 - It does not build AppImage, DEB, RPM, or any packaged executable. It is delivered as source plus user-local desktop integration.
 - It does not implement its own VPN/tunnel or its own latency probes; all connection, transparent-proxy, and latency work is done by v2rayA. It also does not provide editors for v2rayA management areas that are outside its `Setting`/`Ports` APIs (custom inbounds, DNS rules, extra outbound groups); those stay in v2rayA's own panel.
 - It has no Persian/RTL localization yet (see [Important limitations](#important-limitations)). The interface is English-only in this version.
+
+---
+
+## Screenshots
+
+All screenshots use the mock backend and a non-production demo account.
+
+| Servers — real Ping / HTTP results | Settings — Operating Mode |
+| --- | --- |
+| ![Servers with latency results](docs/screenshots/servers-dark.png) | ![Settings — Operating Mode](docs/screenshots/settings-operating.png) |
+| **Settings — Routing, GFWList & RoutingA** | **Settings — Ports & Network** |
+| ![Settings — Routing](docs/screenshots/settings-routing.png) | ![Settings — Ports & Network](docs/screenshots/settings-ports.png) |
+| **Settings — Advanced** | **Light theme — Operating Mode** |
+| ![Settings — Advanced](docs/screenshots/settings-advanced.png) | ![Settings — Operating Mode, light theme](docs/screenshots/settings-operating-light.png) |
+| **Traffic — real system I/O** | **About** |
+| ![Traffic](docs/screenshots/traffic-dark.png) | ![About](docs/screenshots/about-dark.png) |
+
+More views: [Servers light](docs/screenshots/servers-light.png) · [Settings general](docs/screenshots/settings-dark.png) · [Settings light](docs/screenshots/settings-light.png) · [Traffic light](docs/screenshots/traffic-light.png) · [About light](docs/screenshots/about-light.png) · [Login](docs/screenshots/login.png) · [Offline](docs/screenshots/offline.png).
 
 ---
 
@@ -512,9 +562,16 @@ The live suite checks the real XFCE tray and menu, installs nothing, and only pe
 
 ---
 
+## License
+
+This project is licensed under the **MIT License**.
+
+Copyright © 2026 Rick Garage. See [LICENSE](LICENSE) for the full text.
+
+---
+
 ## Credits and provenance
 
 - Application, UI, theme, diagnostics, installer, tests, and icon concept are original to this project.
 - No third-party UI framework beyond Qt/PyQt6 and the Python standard library; no stock icon sets, brand assets, or emoji are bundled.
 - The existing v2rayA installation is used only through its public HTTP API. No v2rayA files, packages, services, or configuration were modified in building this client.
-- No license file is included; add one if you plan to redistribute.
