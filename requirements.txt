@@ -1,0 +1,7 @@
+# Runtime dependencies for V2RayA Desktop.
+# On Linux Mint / Ubuntu the system packages are preferred:
+#   sudo apt install python3-pyqt6 python3-pyqt6.qtsvg python3-keyring
+# PyQt6 is required. keyring is optional: without a working Secret Service the
+# client keeps the session token in memory only and never writes it to disk.
+PyQt6>=6.6,<7
+keyring>=24,<26
