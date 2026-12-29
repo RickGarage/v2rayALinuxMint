@@ -8,9 +8,14 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 from ..backend.client import normalize_backend_url
-from ..backend.models import PROXY_OUTBOUND, SUBSCRIPTION, SUBSCRIPTION_SERVER, Which
-from ..services.controller import BackendController
-from .components import ActionButton, IconBadge, IconLineEdit, OverlayDialog, label
+from ..backend.models import PROXY_OUTBOUND, SUBSCRIPTION, SUBSCRIPTION_SERVER, SubscriptionInfo, Which
+from ..services.controller import (
+    BackendController,
+    validate_subscription_name,
+    validate_subscription_url,
+)
+from .components import ActionButton, IconBadge, IconLineEdit, OverlayDialog, Pill, label
+from .subscription_meta import SubscriptionMetaWidget, subscription_last_updated, subscription_status
 from .theme import current_theme
 
 
@@ -176,12 +181,13 @@ class DeleteConfigurationDialog(OverlayDialog):
             title = "Remove subscription?"
             node_text = f" and its {count} node{'s' if count != 1 else ''}" if count else ""
             message = (
-                f"“{label_name}”{node_text} will be removed from v2rayA.\n\n"
+                f"“{label_name}”{node_text} will be removed from v2rayA, including its subscription URL record and imported nodes.\n\n"
                 + (
-                    "It is currently selected, so your VPN connection may be interrupted."
+                    "This subscription is currently selected, so your VPN connection may be interrupted."
                     if in_use
                     else "This only removes the subscription from v2rayA. It doesn't stop the v2rayA service."
                 )
+                + "\n\nManual configurations and other subscription groups are not affected."
             )
             icon_name, tone = "trash", "error"
         else:
@@ -304,6 +310,281 @@ class UpdateSubscriptionDialog(OverlayDialog):
             self.error_label.show()
 
         self.controller.update_subscription(self.sub_id, done)
+
+
+class AddSubscriptionDialog(OverlayDialog):
+    """Name + URL form that imports a subscription and names its v2rayA group."""
+
+    def __init__(self, parent: QWidget, controller: BackendController) -> None:
+        super().__init__(parent, width=540)
+        self.controller = controller
+        self.result_message = ""
+        self.result_subscription_id: int | None = None
+        self.card_layout.addWidget(
+            _header(
+                "servers",
+                "accent",
+                "Add subscription",
+                "Give the group a name and paste the subscription URL.",
+            )
+        )
+        self.card_layout.addWidget(label("Subscription name", "FieldLabel"))
+        self.name_field = IconLineEdit("e.g. Personal, Backup, Work", icon_name="servers", height=42)
+        self.name_field.line_edit.setAccessibleName("Subscription name")
+        self.name_field.line_edit.setMaxLength(80)
+        self.card_layout.addWidget(self.name_field)
+        self.card_layout.addWidget(label("Subscription URL", "FieldLabel"))
+        self.url_field = IconLineEdit("https://provider.example/subscription", icon_name="link", height=42)
+        self.url_field.line_edit.setAccessibleName("Subscription URL")
+        self.card_layout.addWidget(self.url_field)
+        self.card_layout.addWidget(
+            label(
+                "v2rayA downloads the subscription and imports its nodes. The URL is used only by your local backend; "
+                "this app never logs it or saves it locally. Traffic and expiration data appears only when your provider supplies it.",
+                "Hint",
+                wrap=True,
+            )
+        )
+        self.error_label = label("", "InlineError", wrap=True)
+        self.error_label.hide()
+        self.card_layout.addWidget(self.error_label)
+        self.cancel_button = ActionButton("Cancel", "GhostButton", height=38)
+        self.add_button = ActionButton("Add Subscription", "PrimaryButton", icon_name="plus", height=38)
+        self.cancel_button.clicked.connect(self.reject)
+        self.add_button.clicked.connect(self._submit)
+        self.name_field.line_edit.returnPressed.connect(self._submit)
+        self.url_field.line_edit.returnPressed.connect(self._submit)
+        self.card_layout.addLayout(_footer(self, self.cancel_button, self.add_button))
+        QTimer.singleShot(0, self.name_field.line_edit.setFocus)
+
+    def _set_busy(self, busy: bool) -> None:
+        self.set_locked(busy)
+        self.name_field.setEnabled(not busy)
+        self.url_field.setEnabled(not busy)
+        self.cancel_button.setEnabled(not busy)
+        self.add_button.setEnabled(not busy)
+        self.add_button.setText("Adding…" if busy else "Add Subscription")
+        if busy:
+            self.error_label.hide()
+
+    def _show_error(self, message: str, focus: QWidget | None = None) -> None:
+        self.error_label.setText(message)
+        self.error_label.show()
+        if focus is not None:
+            focus.setFocus()
+
+    def _submit(self) -> None:
+        if not self.add_button.isEnabled():
+            return
+        name = self.name_field.line_edit.text().strip()
+        url = self.url_field.line_edit.text().strip()
+        try:
+            validate_subscription_name(name)
+            validate_subscription_url(url)
+        except ValueError as exc:
+            self._show_error(str(exc), self.url_field.line_edit if "URL" in str(exc) or "http" in str(exc).lower() else self.name_field.line_edit)
+            return
+        self._set_busy(True)
+
+        def done(ok: bool, message: str) -> None:
+            if not self.isVisible():
+                return
+            if ok:
+                self.result_message = message or "Subscription added."
+                self.result_subscription_id = self.controller.last_added_subscription_id
+                self.accept()
+                return
+            if self.controller.auth_state != "authenticated":
+                self.set_locked(False)
+                self.reject()
+                return
+            self._set_busy(False)
+            self._show_error(message, self.url_field.line_edit)
+
+        self.controller.add_subscription(name, url, done)
+
+
+class RenameSubscriptionDialog(OverlayDialog):
+    def __init__(self, parent: QWidget, controller: BackendController, sub: SubscriptionInfo) -> None:
+        super().__init__(parent, width=480)
+        self.controller = controller
+        self.sub = sub
+        self.result_message = ""
+        self.card_layout.addWidget(_header("settings", "accent", "Rename subscription", sub.host or sub.label))
+        self.name_field = IconLineEdit("Subscription name", icon_name="servers", height=42)
+        self.name_field.line_edit.setText(sub.label)
+        self.name_field.line_edit.setAccessibleName("Subscription name")
+        self.name_field.line_edit.setMaxLength(80)
+        self.name_field.line_edit.selectAll()
+        self.card_layout.addWidget(self.name_field)
+        self.card_layout.addWidget(
+            label(
+                "This changes only the group name stored in v2rayA. Its subscription URL, imported nodes, and refresh history stay the same.",
+                "Hint",
+                wrap=True,
+            )
+        )
+        self.error_label = label("", "InlineError", wrap=True)
+        self.error_label.hide()
+        self.card_layout.addWidget(self.error_label)
+        self.cancel_button = ActionButton("Cancel", "GhostButton", height=38)
+        self.save_button = ActionButton("Save name", "PrimaryButton", height=38)
+        self.cancel_button.clicked.connect(self.reject)
+        self.save_button.clicked.connect(self._submit)
+        self.name_field.line_edit.returnPressed.connect(self._submit)
+        self.card_layout.addLayout(_footer(self, self.cancel_button, self.save_button))
+        QTimer.singleShot(0, self.name_field.line_edit.setFocus)
+
+    def _set_busy(self, busy: bool) -> None:
+        self.set_locked(busy)
+        self.name_field.setEnabled(not busy)
+        self.cancel_button.setEnabled(not busy)
+        self.save_button.setEnabled(not busy)
+        self.save_button.setText("Saving…" if busy else "Save name")
+        if busy:
+            self.error_label.hide()
+
+    def _submit(self) -> None:
+        if not self.save_button.isEnabled():
+            return
+        name = self.name_field.line_edit.text().strip()
+        try:
+            validate_subscription_name(name)
+        except ValueError as exc:
+            self.error_label.setText(str(exc))
+            self.error_label.show()
+            self.name_field.line_edit.setFocus()
+            return
+        self._set_busy(True)
+
+        def done(ok: bool, message: str) -> None:
+            if not self.isVisible():
+                return
+            if ok:
+                self.result_message = message or "Subscription renamed."
+                self.accept()
+                return
+            if self.controller.auth_state != "authenticated":
+                self.set_locked(False)
+                self.reject()
+                return
+            self._set_busy(False)
+            self.error_label.setText(message)
+            self.error_label.show()
+            self.name_field.line_edit.setFocus()
+
+        self.controller.rename_subscription(self.sub.id, name, done)
+
+
+class BulkDeleteDialog(OverlayDialog):
+    """Explicit confirmation for deleting several manual server configurations."""
+
+    def __init__(self, parent: QWidget, controller: BackendController, whiches: list[Which], names: list[str]) -> None:
+        super().__init__(parent, width=500)
+        self.controller = controller
+        self.whiches = list(whiches)
+        self.names = list(names)
+        self.result_message = ""
+        count = len(self.whiches)
+        title = "Delete selected configuration?" if count == 1 else "Delete selected configurations?"
+        subtitle = f"{count} manual server{'s' if count != 1 else ''}"
+        self.card_layout.addWidget(_header("trash", "error", title, subtitle))
+        shown = self.names[:6]
+        if shown:
+            names_text = "\n".join(f"• {name}" for name in shown)
+            if len(self.names) > len(shown):
+                names_text += f"\n… and {len(self.names) - len(shown)} more"
+            names_label = label(names_text, "Small", wrap=True)
+            names_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            self.card_layout.addWidget(names_label)
+        self.card_layout.addWidget(
+            label(
+                "Only these manual configurations will be removed from v2rayA. "
+                "Subscription groups, their imported nodes, and all other manual servers are not touched. "
+                "If a selected configuration is in use, the connection may be interrupted.",
+                "Secondary",
+                wrap=True,
+            )
+        )
+        self.error_label = label("", "InlineError", wrap=True)
+        self.error_label.hide()
+        self.card_layout.addWidget(self.error_label)
+        self.cancel_button = ActionButton("Cancel", "GhostButton", height=38)
+        self.delete_button = ActionButton(
+            f"Delete {count} configuration{'s' if count != 1 else ''}", "DangerButton", height=38
+        )
+        self.cancel_button.clicked.connect(self.reject)
+        self.delete_button.clicked.connect(self._submit)
+        self.card_layout.addLayout(_footer(self, self.cancel_button, self.delete_button))
+        QTimer.singleShot(0, self.cancel_button.setFocus)
+
+    def _submit(self) -> None:
+        if not self.delete_button.isEnabled():
+            return
+        self.set_locked(True)
+        self.delete_button.setEnabled(False)
+        self.cancel_button.setEnabled(False)
+        self.delete_button.setText("Deleting…")
+        self.error_label.hide()
+
+        def done(ok: bool, message: str) -> None:
+            if not self.isVisible():
+                return
+            if ok:
+                self.result_message = message or "Configurations removed."
+                self.accept()
+                return
+            if self.controller.auth_state != "authenticated":
+                self.set_locked(False)
+                self.reject()
+                return
+            self.set_locked(False)
+            self.delete_button.setEnabled(True)
+            self.cancel_button.setEnabled(True)
+            self.delete_button.setText(f"Delete {len(self.whiches)} configuration{'s' if len(self.whiches) != 1 else ''}")
+            self.error_label.setText(message)
+            self.error_label.show()
+
+        self.controller.delete_configurations(self.whiches, done)
+
+
+class SubscriptionDetailsDialog(OverlayDialog):
+    """Read-only full metadata view for one subscription group."""
+
+    def __init__(self, parent: QWidget, sub: SubscriptionInfo) -> None:
+        super().__init__(parent, width=560)
+        node_text = f"{sub.server_count} imported node{'s' if sub.server_count != 1 else ''}"
+        self.card_layout.addWidget(_header("servers", "accent", sub.label, node_text))
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(8)
+        status_text, status_tone = subscription_status(sub)
+        top.addWidget(Pill(status_text, status_tone, dot=True, height=24), 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addWidget(Pill(node_text, "neutral", height=24), 0, Qt.AlignmentFlag.AlignVCenter)
+        top.addStretch(1)
+        self.card_layout.addLayout(top)
+        info = sub.host or "Subscription address is hidden"
+        self.card_layout.addWidget(label(f"Provider host: {info}", "Hint", wrap=True))
+        self.card_layout.addWidget(label(f"Last updated: {subscription_last_updated(sub)}", "Hint", wrap=True))
+        self.card_layout.addWidget(SubscriptionMetaWidget(sub, parent=self))
+        self.card_layout.addWidget(
+            label(
+                "v2rayA stores the full subscription URL and handles refreshes. This app never logs or saves it locally. "
+                "Use the group's Refresh, Rename, and Remove actions on the Subscriptions tab.",
+                "Hint",
+                wrap=True,
+            )
+        )
+        close_button = ActionButton("Close", "PrimaryButton", height=38)
+        close_button.clicked.connect(self.accept)
+        footer = QHBoxLayout()
+        footer.setContentsMargins(0, 6, 0, 0)
+        footer.addStretch(1)
+        footer.addWidget(close_button)
+        self.card_layout.addLayout(footer)
+        self.close_button = close_button
+        close_button.setDefault(True)
+        QTimer.singleShot(0, close_button.setFocus)
 
 
 class BackendAddressDialog(OverlayDialog):

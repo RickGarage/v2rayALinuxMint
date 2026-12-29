@@ -33,6 +33,8 @@ class AppSettings:
     window_width: int = 1200
     window_height: int = 700
     window_maximized: bool = False
+    servers_view_mode: str = "list"
+    servers_grid_columns: int = 2
 
     def copy(self) -> "AppSettings":
         return replace(self)
@@ -46,6 +48,13 @@ class AppSettings:
             self.backend_url = DEFAULT_BACKEND_URL
         if self.last_page not in PAGES:
             self.last_page = "dashboard"
+        if self.servers_view_mode not in ("list", "grid"):
+            self.servers_view_mode = "list"
+        try:
+            columns = int(self.servers_grid_columns)
+        except (TypeError, ValueError):
+            columns = 2
+        self.servers_grid_columns = max(1, min(3, columns))
         # Tolerate hand-edited or corrupt numeric values instead of crashing on
         # startup; fall back to the default window size when conversion fails.
         for name, default, low, high in (

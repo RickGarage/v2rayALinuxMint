@@ -256,6 +256,27 @@ QFrame#ServerRow[active="true"]:hover {{
     background-color: {a_soft_strong};
     border-color: {t.accent};
 }}
+QFrame#ServerRow[selected="true"] {{
+    background-color: {a_soft};
+    border: 1px solid {t.accent};
+}}
+QFrame#ServerRow[selected="true"]:hover {{
+    background-color: {a_soft_strong};
+    border-color: {t.accent};
+}}
+QFrame#BulkBar {{
+    background-color: {t.card_elevated};
+    border: 1px solid {t.border_strong};
+    border-radius: 14px;
+}}
+QFrame#SubscriptionGroup {{
+    background-color: {t.card};
+    border: 1px solid {t.border};
+    border-radius: 16px;
+}}
+QFrame#SubscriptionGroup:hover {{
+    border-color: {t.border_strong};
+}}
 QFrame#OfflineBanner {{
     background-color: {warning_soft};
     border: 1px solid {warning_border};
@@ -631,6 +652,46 @@ QPushButton#ChipButton:checked {{
     border-color: {a_border};
     background-color: {a_soft};
 }}
+QPushButton#TabButton {{
+    background-color: transparent;
+    color: {t.text_secondary};
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 0 14px;
+    font-weight: 600;
+    font-size: 13px;
+}}
+QPushButton#TabButton:hover {{
+    color: {t.text};
+    background-color: {hover_overlay};
+}}
+QPushButton#TabButton:checked {{
+    color: {t.accent};
+    background-color: {a_soft};
+    border: 1px solid {a_border};
+}}
+QPushButton#TabButton:focus {{ border: 1px solid {t.accent}; }}
+QPushButton#TabButton:disabled {{ color: {t.disabled_text}; }}
+QPushButton#SegmentButton {{
+    background-color: transparent;
+    color: {t.text_secondary};
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0 10px;
+    font-weight: 600;
+    font-size: 12px;
+}}
+QPushButton#SegmentButton:hover {{
+    color: {t.text};
+    background-color: {hover_overlay};
+}}
+QPushButton#SegmentButton:checked {{
+    color: {t.accent};
+    background-color: {a_soft};
+    border: 1px solid {a_border};
+}}
+QPushButton#SegmentButton:focus {{ border: 1px solid {t.accent}; }}
+QPushButton#SegmentButton:disabled {{ color: {t.disabled_text}; }}
 QToolButton#IconButton, QToolButton#IconButtonDanger, QToolButton#IconButtonAccent {{
     background-color: transparent;
     border: 1px solid transparent;

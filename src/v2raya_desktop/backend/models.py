@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 SERVER = "server"
@@ -179,22 +180,78 @@ class SubscriptionUsage:
     total_gb: float | None = None
     expire: str = ""
     raw: str = ""
+    # SIP008 subscriptions report only a used/remaining pair in v2rayA's info
+    # string.  Keep those reported values separate from header-derived upload +
+    # download totals so we never mistake one for the other.
+    reported_used_gb: float | None = None
+    reported_remaining_gb: float | None = None
 
     @property
     def used_gb(self) -> float | None:
+        if self.reported_used_gb is not None:
+            return self.reported_used_gb
         parts = [v for v in (self.download_gb, self.upload_gb) if v is not None]
         return sum(parts) if parts else None
 
     @property
-    def percent(self) -> float | None:
+    def remaining_gb(self) -> float | None:
+        if self.reported_remaining_gb is not None:
+            return self.reported_remaining_gb
         used = self.used_gb
-        if used is None or not self.total_gb or self.total_gb <= 0:
+        total = self.total_gb
+        if used is None or total is None or total <= 0:
             return None
-        return max(0.0, min(100.0, used / self.total_gb * 100.0))
+        return max(0.0, total - used)
+
+    @property
+    def percent(self) -> float | None:
+        total = self.total_gb
+        if total is None or total <= 0:
+            return None
+        used = self.used_gb
+        if used is None and self.reported_remaining_gb is not None:
+            used = max(0.0, total - self.reported_remaining_gb)
+        if used is None:
+            return None
+        return max(0.0, min(100.0, used / total * 100.0))
 
     @property
     def has_data(self) -> bool:
-        return any(v is not None for v in (self.download_gb, self.upload_gb, self.total_gb)) or bool(self.expire)
+        return (
+            any(v is not None for v in (self.download_gb, self.upload_gb, self.total_gb, self.reported_used_gb, self.reported_remaining_gb))
+            or bool(self.expire)
+        )
+
+    @property
+    def expire_dt(self):
+        """Return the expiration as a timezone-aware datetime in local time.
+
+        v2rayA prints the header timestamp as ``YYYY-MM-DD HH:MM UTC``.  The
+        date is converted to the system timezone for display; parsing failures
+        return ``None`` rather than a guessed date.
+        """
+        raw = (self.expire or "").strip()
+        if not raw:
+            return None
+        candidates = [raw, raw.replace(" UTC", "+00:00"), raw.replace("Z", "+00:00")]
+        for candidate in candidates:
+            try:
+                dt = datetime.fromisoformat(candidate)
+            except ValueError:
+                continue
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone()
+        return None
+
+    @property
+    def expired(self) -> bool:
+        dt = self.expire_dt
+        return bool(dt is not None and dt < datetime.now().astimezone())
+
+    def expire_local_text(self, fmt: str = "%B %d, %Y") -> str:
+        dt = self.expire_dt
+        return dt.strftime(fmt) if dt is not None else ""
 
 
 _UNIT_TO_GB = {
@@ -227,25 +284,27 @@ def _number_to_gb(value: str) -> float | None:
 
 
 def parse_subscription_info(info: str) -> SubscriptionUsage | None:
-    """Parse the quota string v2rayA builds from Subscription-Userinfo.
+    """Parse the quota string v2rayA builds from subscription metadata.
 
-    v2rayA formats it as, for example:
-      "download: 12.34 GB; upload: 1.2 GB; total: 100 GB; expire: 2026-01-01 00:00 UTC"
-    Only fields actually present in the text are returned; missing quota data
-    yields an empty usage object, never an invented value.
+    v2rayA exposes the provider's ``Subscription-Userinfo`` header as a text
+    field such as ``download: 8.42 GB; upload: 1.37 GB; total: 100 GB;
+    expire: 2027-01-15 00:00 UTC``.  SIP008 subscriptions instead produce
+    ``Used: 13.7 GiB | Remaining: 20 GiB`` in the same field.  Only fields
+    actually present (and parseable) are returned; missing data never becomes
+    a zero value.
     """
     text = (info or "").strip()
     if not text:
         return None
     usage = SubscriptionUsage(raw=text)
     found = False
-    for field in text.split(";"):
+    for field in re.split(r"[;|]", text):
         if ":" not in field:
             continue
         key, value = field.split(":", 1)
         key = key.strip().lower()
         value = value.strip()
-        if not value:
+        if not value or not key:
             continue
         if key == "download":
             parsed = _number_to_gb(value)
@@ -262,12 +321,26 @@ def parse_subscription_info(info: str) -> SubscriptionUsage | None:
             if parsed is not None:
                 usage.total_gb = parsed
                 found = True
+        elif key in {"used", "usage"}:
+            parsed = _number_to_gb(value)
+            if parsed is not None:
+                usage.reported_used_gb = parsed
+                found = True
+        elif key == "remaining":
+            parsed = _number_to_gb(value)
+            if parsed is not None:
+                usage.reported_remaining_gb = parsed
+                found = True
         elif key == "expire":
-            # v2rayA prints a Go time string; keep it as given rather than
-            # guessing a timezone.
-            usage.expire = value
-            found = True
-    return usage if found else None
+            # Keep only a value that actually parses as a timestamp; a
+            # malformed date must not masquerade as real account metadata.
+            candidate = SubscriptionUsage(expire=value)
+            if candidate.expire_dt is not None:
+                usage.expire = value
+                found = True
+    if usage.expire and usage.expire_dt is None:
+        usage.expire = ""
+    return usage if (found and usage.has_data) else None
 
 
 @dataclass

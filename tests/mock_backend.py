@@ -134,6 +134,12 @@ def seed_state() -> dict[str, Any]:
         "local_gfwlist_version": "2026-12-20",
         "last_gfw_download_link": "",
         "remote_gfwlist_version": "2026-12-26",
+        # Test knob: metadata string attached to the next subscription import.
+        # Empty means "no provider metadata", which the UI must show honestly.
+        "import_subscription_info": "",
+        # Test knob: metadata string applied by PUT /api/subscription when
+        # refreshing an existing group. None keeps the existing info.
+        "refresh_subscription_info": None,
         # Test knobs for /api/pingLatency and /api/httpLatency.
         # Keys: "server:<id>" or "sub:<sub_index>:<node_id>".
         "latency": {"ping": {}, "http": {}},
@@ -735,11 +741,34 @@ class MockHandler(BaseHTTPRequestHandler):
                         "host": host,
                         "address": url,
                         "status": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                        "info": "",
+                        "info": str(s.get("import_subscription_info") or ""),
                         "servers": new_servers,
                     }
                 )
                 st.sync_ids()
+                self._success(st.touch_payload())
+                return
+            if path == "/api/subscription" and method == "PATCH":
+                body = self._read_json() or {}
+                sub_obj = body.get("subscription") if isinstance(body, dict) else None
+                if not isinstance(sub_obj, dict):
+                    self._fail("bad request")
+                    return
+                try:
+                    idx = int(sub_obj.get("id", 0)) - 1
+                except (TypeError, ValueError):
+                    idx = -1
+                if sub_obj.get("_type") != "subscription" or idx < 0 or idx >= len(s["subscriptions"]):
+                    self._fail("bad request")
+                    return
+                sub = s["subscriptions"][idx]
+                if "remarks" in sub_obj:
+                    sub["remarks"] = str(sub_obj.get("remarks") or "")
+                if "address" in sub_obj:
+                    sub["address"] = str(sub_obj.get("address") or "")
+                if "autoSelect" in sub_obj:
+                    sub["autoSelect"] = bool(sub_obj.get("autoSelect"))
+                time.sleep(0.04)
                 self._success(st.touch_payload())
                 return
             if path == "/api/subscription" and method == "PUT":
@@ -753,6 +782,8 @@ class MockHandler(BaseHTTPRequestHandler):
                     return
                 sub = s["subscriptions"][idx]
                 sub["status"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                if s.get("refresh_subscription_info") is not None:
+                    sub["info"] = str(s["refresh_subscription_info"])
                 # Simulate provider refreshing: bump a node name so the UI shows a real change.
                 if sub["servers"]:
                     sub["servers"][0]["name"] = sub["servers"][0]["name"].split(" (")[0] + " (refreshed)"

@@ -15,9 +15,10 @@ run() {
   echo "########## $name ##########"
   if "$@"; then echo "---- OK: $name"; else echo "---- FAILED: $name"; FAIL=$((FAIL+1)); fi
 }
-run "unit tests (pytest)" python3 -m pytest -q tests/test_units.py tests/test_features_unit.py tests/test_controller_features.py
+run "unit tests (pytest)" python3 -m pytest -q tests/test_units.py tests/test_features_unit.py tests/test_controller_features.py tests/test_subscription_units.py
 run "E2E UI (mock backend, offscreen)" python3 tests/e2e_ui.py
 run "E2E latency + v2rayA settings (mock backend)" python3 tests/e2e_features.py
+run "E2E servers, subscriptions, grid, selection, scroll (mock backend)" python3 tests/e2e_subscriptions.py
 run "E2E capability/permission paths (TUN/lite)" python3 tests/e2e_capabilities.py
 run "E2E window stability (single window, no flicker)" python3 tests/e2e_window_stability.py
 run "E2E single-instance / repeated launch" python3 tests/e2e_single_instance.py

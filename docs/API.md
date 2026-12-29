@@ -104,7 +104,7 @@ Important details:
 - `_type` values used: `server`, `subscriptionServer`, `subscription` (when a subscription itself is selected, not used for the proxy group here).
 - `connectedServer` is a list of **all** selections across outbounds. Each entry has an `outbound` name (the proxy group is `"proxy"`). The client filters to the `proxy` outbound for connection state, primary server display, and selection marks.
 - `sub` on a `subscriptionServer` selection is the **zero-based index** into the `subscriptions` array. Subscription IDs are typically 1-based but the selected node's `sub` is positional. The client resolves and rebuilds both forms carefully; the mock mirrors that.
-- The `info` field of a subscription may contain provider quota text using the common `Subscription-Userinfo` style (`download`, `upload`, `total` in bytes/GB, `expire`). The Traffic page parses and displays it when present; if it is absent or unparseable, no quota is shown. The raw `info` string is not displayed verbatim.
+- The `info` field of a subscription carries provider metadata. v2rayA 2.4.20 builds it from the response header `Subscription-Userinfo` (e.g. `download: 8.42 GB; upload: 1.37 GB; total: 100 GB; expire: 2027-01-15 00:00 UTC`) or, for SIP008 feeds, from `Used: … | Remaining: …`. The app parses both forms, computes `used`/`remaining` only when the required values exist, converts the UTC expiry to the system timezone, and shows "Subscription information unavailable"/"Expiration unavailable" rather than fake zeros when data is missing or invalid. The raw `info` string is never displayed verbatim. `status` is the last successful update timestamp.
 - The `address` fields can contain secret-bearing subscription URLs or node addresses. The client never writes them to diagnostics, logs, or error text. They can appear in the server list UI where you need to recognise the node; the diagnostics report excludes them.
 - Latency values are whatever v2rayA last reported (or empty). The client does **not** run its own ping/latency probes — see “Deliberately not used”.
 
@@ -132,15 +132,19 @@ Replaces the members of the `proxy` outbound group. If the core is running, v2ra
 
 ### `POST /api/import`
 
-Request: `{"url": "<share link or subscription URL>"}`. v2rayA decides whether the input is one or more share links or a provider URL, and returns the touch payload. Errors such as an unresolvable subscription are returned as `FAIL` messages; the client maps the common ones (“failed to resolve subscription…”, “failed to resolve…”, “invalid server”, …) to friendly inline text and keeps the user's input so it can be corrected. Import URLs and share-link identifiers are considered secret-bearing and are not logged or copied into diagnostics.
+Request: `{"url": "<share link or subscription URL>"}`. v2rayA decides whether the input is one or more share links or a provider URL, and returns the touch payload. A subscription import appends a new group and returns it in `touch.subscriptions`; the backend does not accept a display name here, so the desktop app follows it with `PATCH /api/subscription` for the user-entered name. Errors such as an unresolvable subscription are returned as `FAIL` messages; the client maps the common ones (“failed to resolve subscription…”, “failed to resolve…”, “invalid server”, …) to friendly inline text and keeps the user's input so it can be corrected. Import URLs and share-link identifiers are secret-bearing and are not logged or copied into diagnostics. Timeout: 125 s.
 
-### `PUT /api/subscription`
+### `PATCH /api/subscription` — rename / manual metadata
 
-Request: `{"id": <1-based subscription id>, "_type": "subscription"}`. Asks v2rayA to refresh that subscription from its provider. The response is the touch payload; node names/status update when the provider changes them. Used by the Update action with confirmation.
+Request: `{"subscription": {"id": <1-based subscription id>, "_type": "subscription", "remarks": "<display name>", "address": "<unchanged subscription URL>", "autoSelect": false}}`. Implemented by v2rayA 2.4.20's `PatchSubscription` → `ModifySubscriptionRemark`; it updates only remarks/address/autoSelect and returns the touch payload. Nodes, node list, and subscription identity are unchanged. The desktop app uses this for Add Subscription naming and Rename, always echoing the current address and autoSelect so other fields are not altered. Timeout: 35 s.
+
+### `PUT /api/subscription` — refresh
+
+Request: `{"id": <1-based subscription id>, "_type": "subscription"}`. Asks v2rayA to refresh that subscription from its provider. The backend downloads the feed, replaces the group's node list (deduplicated by node link), updates `status` and `info` metadata, preserves the group index/identity, and may reload the core if a connected node's configuration changed; it returns the touch payload. Repeated refreshes do not append duplicate nodes. Used by the Refresh action with confirmation. Automatic updates remain v2rayA's own scheduler (`subscriptionAutoUpdate*` settings); the app runs no timer. Metadata fields come only from this backend operation.
 
 ### `DELETE /api/touch`
 
-Request: `{"touches": [{"id": 1, "_type": "server"}]}` or `{"id": ..., "_type": "subscription"}` items. Deletes manual servers or whole subscriptions. Deleting the selected server/subscription is allowed by the backend; the UI warns if the item is selected. The response is the touch payload.
+Request: `{"touches": [{"id": 1, "_type": "server"}]}` or `{"id": ..., "_type": "subscription"}` items. Deletes manual servers or whole subscriptions (the latter also removes the group's imported nodes and subscription URL record). Deleting the selected server/subscription is allowed by the backend; the UI warns if the item is selected. **In v2rayA 2.4.20 `subscriptionServer` items are skipped by `DeleteWhich`**, so an individual imported subscription node cannot be removed through this endpoint. The desktop client accordingly sends only `server` touches for Delete Selected, never subscriptionServer or subscription touches, and removes subscription nodes only via the explicit group Remove action (one `subscription` touch). The response is the touch payload.
 
 ### `GET /api/ports`
 

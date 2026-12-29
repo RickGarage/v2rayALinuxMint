@@ -4,6 +4,20 @@ Investigation was done against v2rayA's router/controller/service source at tag 
 
 Legend: **Restart** = the backend rewrites/reloads the core config if v2rayA is currently running (`v2ray.UpdateV2RayConfig`), so a tunnel may blip; **No restart** = endpoint only stores data and takes effect later; **Perm** = requires the v2rayA process to have OS privileges (installed service runs as root).
 
+## Server management and subscriptions
+
+| User action | Endpoint | Payload | What v2rayA does | Permission / restart | Desktop behavior |
+| --- | --- | --- | --- | --- | --- |
+| Tabs, sources, search, List/Grid | `GET /api/touch` (poll/manual refresh) | — | Returns manual `servers`, `subscriptions[].servers`, counts, and `status`/`info` | Auth read | Client-side tabs (`All`/`Manual`/`Subscriptions`), source labels, List or responsive 1–3 column Grid; `servers_view_mode` and `servers_grid_columns` saved in local `settings.json`; no backend mutation |
+| Add subscription | `POST /api/import` then `PATCH /api/subscription` | `{url}`; then `{subscription:{id,_type:"subscription",remarks,address,autoSelect}}` | Imports a new subscription group (nodes + metadata) and returns touch; PATCH stores the group name | Auth; backend network + import timeout (client 125 s); PATCH 35 s | `AddSubscriptionDialog`: validates http/https URL + name, refuses duplicate URL, imports, identifies the new group, names it; reports success only after import. Naming failure warns and leaves the group, never deletes it |
+| Rename subscription | `PATCH /api/subscription` | Same shape with new `remarks`, unchanged address/autoSelect | Updates remarks only; identity/nodes/URL unchanged | Auth | `RenameSubscriptionDialog`; no request for an unchanged name |
+| Refresh subscription | `PUT /api/subscription` | `{id,_type:"subscription"}` | Re-downloads feed; replaces the node list without duplicates; updates status/info (metadata); preserves group identity; may reload a running core if a connected node changed | Auth; up to 125 s | Confirmation dialog says provider contact + possible connection restart when in use; repeated refresh verified duplicate-free; auto-update remains backend Settings |
+| Remove subscription | `DELETE /api/touch` | `{touches:[{id,_type:"subscription"}]}` | Removes group + imported nodes + URL record; disconnects if a node in it is selected; other groups/manual servers untouched | Auth | Confirmation spells out node + URL removal and manual-config safety; cancel sends nothing |
+| Delete Selected (manual) | `DELETE /api/touch` | `{touches:[{id,_type:"server"}, …]}` | Removes the listed manual servers; disconnects if one is selected; subscriptions untouched | Auth | Selection mode only selects manual nodes; confirmation lists count/names; one request, duplicate-prevention, inline failure; success exits selection mode |
+| Individual subscription node delete | — | — | **Unsupported:** `DELETE /api/touch` ignores `subscriptionServer` in 2.4.20 | — | Never attempted. Subscription checkboxes are disabled; hint directs user to group Remove. `controller.delete_configurations` rejects non-`server` touches |
+| Subscription metadata | `GET /api/touch` → `subscriptions[].info`/`status` | — | `info` text from `Subscription-Userinfo` (`download/upload/total/expire`) or SIP008 (`Used/Remaining`); `status` = last update time | Auth read | Parsed locally; traffic/quota/remaining/expiry shown only when valid; UTC expiry converted to system local timezone; unavailable phrase otherwise; no local metadata cache |
+| Group details | None | — | — | — | `SubscriptionDetailsDialog` is read-only and shows name/host/count/status/metadata/last update; full URL never shown |
+
 ## Server latency testing
 
 | Control | Backend operation | Request | Returned | Restart / side effect | Perm |
@@ -56,7 +70,7 @@ Notes:
 
 ## Existing operations retained
 
-All earlier operations remain: `/api/version`, `/api/account`, `/api/login`, `/api/touch`, `/api/v2ray`, `/api/outboundConnections`, `/api/import`, `/api/subscription`, `DELETE /api/touch`, `/api/ports` read, `/api/setting` read. Selection still manages only the default `proxy` group.
+All earlier operations remain: `/api/version`, `/api/account`, `/api/login`, `/api/touch`, `/api/v2ray`, `/api/outboundConnections`, `/api/import`, `PUT` and `PATCH /api/subscription`, `DELETE /api/touch` (manual servers and whole subscriptions only), `/api/ports` read, `/api/setting` read. Selection still manages only the default `proxy` group.
 
 ## Safety rules implemented
 

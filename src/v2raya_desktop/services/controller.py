@@ -62,8 +62,11 @@ MUTATION_BUSY = {
     "disconnect",
     "select",
     "import",
+    "add_subscription",
     "delete",
+    "delete_many",
     "update_subscription",
+    "rename_subscription",
     "latency",
     "apply_setting",
     "apply_ports",
@@ -71,6 +74,33 @@ MUTATION_BUSY = {
     "apply_domains",
     "update_gfwlist",
 }
+
+
+def validate_subscription_name(value: str) -> str:
+    name = " ".join((value or "").split())
+    if not name:
+        raise ValueError("Give the subscription a name.")
+    if len(name) > 80:
+        raise ValueError("Use at most 80 characters for the subscription name.")
+    return name
+
+
+def validate_subscription_url(value: str) -> str:
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("Enter a subscription URL.")
+    if any(ch.isspace() for ch in raw):
+        raise ValueError("The subscription URL can't contain spaces or line breaks.")
+    try:
+        parts = urlsplit(raw)
+        _ = parts.port
+    except ValueError:
+        raise ValueError("Enter a complete subscription URL, including the host.") from None
+    if parts.scheme.lower() not in {"http", "https"}:
+        raise ValueError("The subscription URL must start with http:// or https://.")
+    if not parts.hostname:
+        raise ValueError("Enter a complete subscription URL, including the host.")
+    return raw
 
 
 class BackendController(QObject):
@@ -108,6 +138,7 @@ class BackendController(QObject):
         self.operation_error = ""
         self.operation_error_kind = ""
         self.busy_action: str | None = None
+        self.last_added_subscription_id: int | None = None
         self.login_busy = False
         self.login_error = ""
         self.login_notice = ""
@@ -713,7 +744,7 @@ class BackendController(QObject):
             if on_done:
                 on_done(False, "Reconnecting to v2rayA…")
             return
-        if self.busy_action is not None:
+        if self.busy_action is not None and self.busy_action != "latency":
             if on_done:
                 on_done(False, "Wait for the current action to finish.")
             return
@@ -1105,6 +1136,51 @@ class BackendController(QObject):
         )
         return True
 
+    def delete_configurations(self, whiches: list[Which], on_done: Callable[[bool, str], None]) -> bool:
+        """Delete several *manual* servers in one backend request.
+
+        Subscription nodes are deliberately rejected here: v2rayA 2.4.20's
+        DELETE /api/touch skips ``subscriptionServer`` entries, so removing a
+        single imported node is not supported.  Subscriptions are removed only
+        through their own explicit group action, never as a side effect.
+        """
+        guard = self._mutation_guard()
+        if guard:
+            on_done(False, guard)
+            return False
+        if any(w.type == "subscription" for w in whiches):
+            on_done(False, "Subscription groups are removed from the Subscriptions tab.")
+            return False
+        if any(w.type == "subscriptionServer" for w in whiches):
+            on_done(False, "Subscription nodes can't be deleted individually; remove their whole subscription group from Subscriptions.")
+            return False
+        items: list[Which] = []
+        seen: set[int] = set()
+        for w in whiches:
+            if w.type != "server" or w.id <= 0:
+                on_done(False, "Only manual server configurations can be removed in bulk.")
+                return False
+            if w.id in seen:
+                continue
+            seen.add(w.id)
+            items.append(Which(type="server", id=w.id, outbound=PROXY_OUTBOUND))
+        if not items:
+            on_done(False, "Select at least one manual server to remove.")
+            return False
+        self.busy_action = "delete_many"
+        self.last_sync_ok = False
+        epoch = self._epoch
+        seq = self._next_seq()
+        self.state_changed.emit()
+        count = len(items)
+        message = f"{count} configuration{'s' if count != 1 else ''} removed."
+        self.client.delete_touches(
+            items,
+            lambda data: self._on_mutation_success(data, epoch, seq, "delete_many", on_done, success_message=message),
+            lambda error: self._on_mutation_error(error, epoch, "delete_many", on_done),
+        )
+        return True
+
     def update_subscription(self, subscription_id: int, on_done: Callable[[bool, str], None]) -> bool:
         guard = self._mutation_guard()
         if guard:
@@ -1125,7 +1201,144 @@ class BackendController(QObject):
         )
         return True
 
-    def _on_mutation_success(self, data: Any, epoch: int, seq: int, action: str, on_done: Callable[[bool, str], None]) -> None:
+    def rename_subscription(self, subscription_id: int, name: str, on_done: Callable[[bool, str], None]) -> bool:
+        """Rename a subscription group's v2rayA remarks; nodes and URL stay."""
+        guard = self._mutation_guard()
+        if guard:
+            on_done(False, guard)
+            return False
+        sub = self.touch.subscription_by_id(subscription_id)
+        if sub is None:
+            on_done(False, "That subscription no longer exists. Refresh the list and try again.")
+            return False
+        try:
+            clean_name = validate_subscription_name(name)
+        except ValueError as exc:
+            on_done(False, str(exc))
+            return False
+        if clean_name == sub.label:
+            on_done(True, "Subscription name unchanged.")
+            return True
+        self.busy_action = "rename_subscription"
+        self.last_sync_ok = False
+        epoch = self._epoch
+        seq = self._next_seq()
+        self.state_changed.emit()
+        self.client.patch_subscription(
+            sub.id,
+            clean_name,
+            sub.address,
+            sub.auto_select,
+            lambda data: self._on_mutation_success(data, epoch, seq, "rename_subscription", on_done),
+            lambda error: self._on_mutation_error(error, epoch, "rename_subscription", on_done),
+        )
+        return True
+
+    def add_subscription(self, name: str, url: str, on_done: Callable[[bool, str], None]) -> bool:
+        """Import a subscription URL, then store its user-friendly name.
+
+        Uses v2rayA's own import endpoint (source of truth for nodes and
+        metadata) and PATCH /api/subscription for the group name.  Success is
+        reported only after the import succeeds; a naming failure is surfaced
+        as a warning because the imported group still exists and can be renamed
+        later.  URLs are never logged or stored locally by this method.
+        """
+        guard = self._mutation_guard()
+        if guard:
+            on_done(False, guard)
+            return False
+        try:
+            clean_name = validate_subscription_name(name)
+            clean_url = validate_subscription_url(url)
+        except ValueError as exc:
+            on_done(False, str(exc))
+            return False
+        if any((sub.address or "").strip() == clean_url for sub in self.touch.subscriptions):
+            on_done(False, "That subscription URL is already added. Refresh it instead of adding it again.")
+            return False
+        self.busy_action = "add_subscription"
+        self.last_sync_ok = False
+        self.last_added_subscription_id = None
+        epoch = self._epoch
+        seq = self._next_seq()
+        prior_ids = {sub.id for sub in self.touch.subscriptions}
+        self.state_changed.emit()
+
+        def import_ok(data: Any) -> None:
+            if epoch != self._epoch or self._shutting_down:
+                return
+            applied = self._apply_touch_payload(data, seq)
+            self.backend_state = "online"
+            self.backend_error = ""
+            self._offline_retries = 0
+            self.last_sync = datetime.now()
+            self.last_sync_ok = applied
+            new_subs = [sub for sub in self.touch.subscriptions if sub.id not in prior_ids]
+            if not new_subs:
+                self.busy_action = None
+                self._schedule_poll(2500)
+                self.state_changed.emit()
+                on_done(False, "v2rayA imported the URL but didn't create a subscription group. Check the address or add it as a share link.")
+                return
+            target = new_subs[-1]
+            self.last_added_subscription_id = target.id
+            if not target.address:
+                # Extremely defensive: a subscription without its address can't
+                # be renamed safely with PATCH; keep the imported group as-is.
+                self._finish_added_subscription(target.id, "Subscription added, but its name couldn't be saved. Rename it from Subscriptions.", epoch, on_done)
+                return
+
+            def patch_ok(patch_data: Any) -> None:
+                if epoch != self._epoch or self._shutting_down:
+                    return
+                self._on_mutation_success(patch_data, epoch, seq, "add_subscription", on_done)
+
+            def patch_err(error: ApiError) -> None:
+                if epoch != self._epoch or self._shutting_down:
+                    return
+                self.busy_action = None
+                if error.kind in {UNAUTHORIZED, NO_ACCOUNTS}:
+                    self._expire_session(error)
+                    on_done(True, "Subscription added, but its name couldn't be saved because your session expired. Rename it after signing in.")
+                    return
+                self._schedule_poll(2500)
+                self.state_changed.emit()
+                on_done(True, f"Subscription imported, but its name couldn't be saved: {error.message} You can rename it from Subscriptions.")
+
+            self.client.patch_subscription(
+                target.id,
+                clean_name,
+                target.address,
+                target.auto_select,
+                patch_ok,
+                patch_err,
+            )
+
+        def import_err(error: ApiError) -> None:
+            self._on_mutation_error(error, epoch, "add_subscription", on_done)
+
+        self.client.import_config(clean_url, import_ok, import_err)
+        return True
+
+    def _finish_added_subscription(self, subscription_id: int, message: str, epoch: int, on_done: Callable[[bool, str], None]) -> None:
+        if epoch != self._epoch or self._shutting_down:
+            return
+        self.busy_action = None
+        self.last_sync = datetime.now()
+        self._schedule_poll(2500)
+        self.state_changed.emit()
+        on_done(True, message)
+
+    def _on_mutation_success(
+        self,
+        data: Any,
+        epoch: int,
+        seq: int,
+        action: str,
+        on_done: Callable[[bool, str], None],
+        *,
+        success_message: str | None = None,
+    ) -> None:
         if epoch != self._epoch or self._shutting_down:
             return
         self.busy_action = None
@@ -1140,9 +1353,12 @@ class BackendController(QObject):
         messages = {
             "import": "Configuration imported.",
             "delete": "Configuration removed.",
+            "delete_many": "Configurations removed.",
             "update_subscription": "Subscription updated.",
+            "rename_subscription": "Subscription renamed.",
+            "add_subscription": "Subscription added.",
         }
-        on_done(True, messages.get(action, "Done."))
+        on_done(True, success_message or messages.get(action, "Done."))
 
     def _on_mutation_error(self, error: ApiError, epoch: int, action: str, on_done: Callable[[bool, str], None]) -> None:
         if epoch != self._epoch or self._shutting_down:

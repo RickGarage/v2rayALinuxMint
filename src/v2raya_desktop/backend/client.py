@@ -580,6 +580,41 @@ class BackendClient(QObject):
             on_error=on_error,
         )
 
+    def patch_subscription(
+        self,
+        subscription_id: int,
+        remarks: str,
+        address: str,
+        auto_select: bool,
+        on_success: SuccessCallback,
+        on_error: ErrorCallback,
+    ) -> None:
+        """Rename a subscription group via v2rayA's PATCH /api/subscription.
+
+        v2rayA only changes manual metadata here (remarks, address, autoSelect);
+        the imported nodes and the subscription identity are untouched.  The
+        address is passed through unchanged because it is a required field of
+        the backend's Subscription struct.
+        """
+        payload = {
+            "subscription": {
+                "id": int(subscription_id),
+                "_type": "subscription",
+                "remarks": remarks,
+                "address": address,
+                "autoSelect": bool(auto_select),
+            }
+        }
+        self.request(
+            "PATCH",
+            "/api/subscription",
+            body=payload,
+            auth=True,
+            timeout_ms=self.T_MUTATION,
+            on_success=on_success,
+            on_error=on_error,
+        )
+
     # ---------------------------------------------------------- latency tests
     def ping_latency(
         self,

@@ -95,6 +95,37 @@ def format_data_gb(value: float | None) -> str:
     return f"{value:.2f} GB"
 
 
+def format_quota_gb(value: float | None) -> str:
+    """Format a decimal-GB quota value using readable KB/MB/GB/TB units.
+
+    Provider metadata is parsed into decimal GB (v2rayA prints ``GB`` values).
+    Small allowances are clearer as MB/KB, large ones as TB, while the common
+    range keeps the familiar GB spelling.  None is shown as an em dash; a real
+    reported zero is shown as 0 GB.
+    """
+    if value is None:
+        return "—"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "—"
+    if not math.isfinite(number) or number < 0:
+        return "—"
+    if number == 0:
+        return "0 GB"
+    if number >= 1000:
+        return f"{number / 1000:.2f} TB"
+    if number >= 100:
+        return f"{number:.0f} GB"
+    if number >= 10:
+        return f"{number:.1f} GB"
+    if number >= 1:
+        return f"{number:.2f} GB"
+    if number >= 0.001:
+        return f"{number * 1000:.1f} MB"
+    return f"{number * 1_000_000:.0f} KB"
+
+
 def format_percent(value: float | None) -> str:
     if value is None:
         return "—"
